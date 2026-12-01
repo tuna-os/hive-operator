@@ -12,6 +12,7 @@ import (
 
 	hivev1 "github.com/tuna-os/hive-operator/api/v1alpha1"
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
 )
 
 // errNotMeasured marks "could not measure". It is never treated as unhealthy:
@@ -42,7 +43,7 @@ type HTTPProber interface {
 type execProbe struct{ c *hiveclient.Client }
 
 func (p execProbe) token(ctx context.Context, ns string) (string, error) {
-	return p.c.Secret(ctx, ns, "hive-secrets", "HIVE_DASHBOARD_TOKEN")
+	return p.c.Secret(ctx, ns, spokeobs.DashboardTokenSecret, spokeobs.DashboardTokenKey)
 }
 
 func (p execProbe) Health(ctx context.Context, ns, pod string) (int, error) {

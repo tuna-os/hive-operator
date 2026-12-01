@@ -45,6 +45,7 @@ import (
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
 	"github.com/tuna-os/hive-operator/internal/liveness"
 	"github.com/tuna-os/hive-operator/internal/rotation"
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
 )
 
 var reRestarted = regexp.MustCompile(`restarted \([^)]*\)$`)
@@ -224,63 +225,24 @@ type liveSpoke struct {
 }
 
 func (e *liveEnv) livenessSpoke(ns string) (*liveSpoke, error) {
-	pod, err := e.hive.Pod(e.ctx, ns)
+	snap, err := spokeobs.Read(e.ctx, e.hive, ns)
 	if err != nil {
 		return nil, err
 	}
-	tok, err := e.hive.Secret(e.ctx, ns, "hive-secrets", "HIVE_DASHBOARD_TOKEN")
-	if err != nil {
-		return nil, err
-	}
-	var st struct {
-		Timestamp string `json:"timestamp"`
-		Budget    struct {
-			Exhausted bool    `json:"BUDGET_EXHAUSTED"`
-			Pct       float64 `json:"BUDGET_PCT_USED"`
-			Weekly    float64 `json:"BUDGET_WEEKLY"`
-		} `json:"budget"`
-		Agents []struct {
-			Name, CLI, GovModel, Model, Cadence, PausedTrigger, Busy string
-			ReasoningEffort                                          string `json:"reasoningEffort"`
-			LiveSummary                                              string `json:"liveSummary"`
-			Paused, NeedsLogin, AuthKnown, AuthAvailable             bool
-			OnDemand, Enabled                                        *bool
-		} `json:"agents"`
-	}
-	if err := e.hive.GetJSON(e.ctx, ns, pod, tok, "/api/status", &st); err != nil {
-		return nil, err
-	}
-	var rt struct {
-		Agents map[string]struct {
-			Backend string `json:"backend_override"`
-			Model   string `json:"model_override"`
-		} `json:"agents"`
-	}
-	if out, err := e.hive.Sh(e.ctx, ns, pod, "cat /data/hive-state.json 2>/dev/null"); err == nil {
-		_ = json.Unmarshal([]byte(out), &rt)
-	}
-	ls := &liveSpoke{panes: map[string]string{}, ages: map[string]int64{}}
+	pod, tok, st := snap.Pod, snap.Token, snap.Status
+	ls := &liveSpoke{panes: map[string]string{}, ages: snap.Ages}
 	ls.snapshot, _ = time.Parse(time.RFC3339, st.Timestamp)
-	ls.budget.exhausted, ls.budget.pct, ls.budget.weekly = st.Budget.Exhausted, st.Budget.Pct, st.Budget.Weekly
+	ls.budget.exhausted, _ = st.Budget["BUDGET_EXHAUSTED"].(bool)
+	ls.budget.pct, _ = spokeobs.Number(st.Budget, "BUDGET_PCT_USED")
+	ls.budget.weekly, _ = spokeobs.Number(st.Budget, "BUDGET_WEEKLY")
 	for _, a := range st.Agents {
-		m, cli := a.Model, a.CLI
-		if a.GovModel != "" {
-			m = a.GovModel
-		}
-		if o, ok := rt.Agents[a.Name]; ok {
-			if o.Backend != "" {
-				cli = o.Backend
-			}
-			if o.Model != "" {
-				m = o.Model
-			}
-		}
-		la := liveness.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.ReasoningEffort, Paused: a.Paused, Busy: a.Busy,
+		cli, m := a.Placement(snap.Runtime)
+		la := liveness.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.Effort, Paused: a.Paused, Busy: a.Busy,
 			NeedsLogin: a.NeedsLogin, AuthKnown: a.AuthKnown, AuthAvailable: a.AuthAvailable, LiveSummary: a.LiveSummary}
 		ls.agents = append(ls.agents, la)
-		ls.rot = append(ls.rot, rotation.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.ReasoningEffort, Cadence: a.Cadence,
-			Paused: a.Paused, PausedTrigger: a.PausedTrigger, OnDemand: a.OnDemand != nil && *a.OnDemand})
-		ls.nudge = append(ls.nudge, liveness.NudgeAgent{Name: a.Name, Paused: a.Paused, OnDemand: a.OnDemand != nil && *a.OnDemand, Enabled: a.Enabled})
+		ls.rot = append(ls.rot, rotation.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.Effort, Cadence: a.Cadence,
+			Paused: a.Paused, PausedTrigger: a.PausedTrigger, OnDemand: a.IsOnDemand()})
+		ls.nudge = append(ls.nudge, liveness.NudgeAgent{Name: a.Name, Paused: a.Paused, OnDemand: a.IsOnDemand(), Enabled: a.Enabled})
 		if liveness.NeedsLivePane(la) {
 			var p struct {
 				Lines []string `json:"lines"`
@@ -290,16 +252,7 @@ func (e *liveEnv) livenessSpoke(ns string) (*liveSpoke, error) {
 			}
 		}
 	}
-	if out, err := e.hive.Sh(e.ctx, ns, pod, `now=$(date -u +%s); jq -r '.agents | to_entries[] | "\(.key) \(.value.last_kick // "never")"' /data/hive-state.json 2>/dev/null | while read -r a t; do if [ "$t" = "never" ]; then echo "$a -1"; else e=$(date -u -d "$t" +%s 2>/dev/null) && echo "$a $((now-e))" || echo "$a -1"; fi; done`); err == nil {
-		for _, l := range lines(out) {
-			if f := strings.Fields(l); len(f) == 2 {
-				if v, err := strconv.ParseInt(f[1], 10, 64); err == nil {
-					ls.ages[f[0]] = v
-				}
-			}
-		}
-	}
-	ls.governor, _ = e.hive.Sh(e.ctx, ns, pod, `sed -n "/^governor:/,/^[a-z_]*:/p" /data/hive.yaml.runtime`)
+	ls.governor, _ = e.hive.Sh(e.ctx, ns, pod, spokeobs.GovernorScript)
 	return ls, nil
 }
 

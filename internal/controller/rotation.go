@@ -17,6 +17,7 @@ import (
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
 	"github.com/tuna-os/hive-operator/internal/metrics"
 	"github.com/tuna-os/hive-operator/internal/rotation"
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
 	"github.com/tuna-os/hive-operator/internal/usage"
 )
 
@@ -452,7 +453,7 @@ func pruneCooldowns(sp *hivev1.HiveSpoke, now time.Time) {
 func (r *HiveSpokeReconciler) contributors(ctx context.Context, sp *hivev1.HiveSpoke, in rotation.Input, apply bool) {
 	ns := sp.Spec.ContributorNamespace
 	if ns == "" {
-		ns = "hive-contributors"
+		ns = spokeobs.DefaultContributorNamespace
 	}
 	var deps []rotation.ContribDeploy
 	if r.Hive != nil && r.Hive.Clientset() != nil {
@@ -461,23 +462,7 @@ func (r *HiveSpokeReconciler) contributors(ctx context.Context, sp *hivev1.HiveS
 			sp.Status.ContributorPlanText = []string{"contributors: " + err.Error()}
 			return
 		}
-		for _, d := range list.Items {
-			cd := rotation.ContribDeploy{Name: d.Name}
-			if d.Spec.Replicas != nil {
-				cd.Replicas = *d.Spec.Replicas
-			}
-			if cs := d.Spec.Template.Spec.Containers; len(cs) > 0 {
-				for _, e := range cs[0].Env {
-					switch e.Name {
-					case "AGENT_BACKEND":
-						cd.Backend = e.Value
-					case "AGENT_MODEL":
-						cd.Model = e.Value
-					}
-				}
-			}
-			deps = append(deps, cd)
-		}
+		deps = spokeobs.ContribDeploys(list.Items)
 	}
 	for _, d := range rotation.Contributors(in, deps, ns) {
 		line := d.Line
