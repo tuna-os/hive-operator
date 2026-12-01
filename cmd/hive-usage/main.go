@@ -3,7 +3,8 @@
 // It runs ccusage over the agents' session logs on a schedule, folds the
 // cumulative session totals into a ledger (internal/usage), and serves:
 //
-//	GET /v1/usage[?since=RFC3339...]   JSON usage.Report (default windows 1h/5h/24h/7d)
+//	GET /v1/usage[?since=RFC3339...]   JSON usage.Report (default windows 1h/5h/24h/7d;
+//	                                    at most usage.MaxSince since values, else 400)
 //	GET /metrics                        Prometheus
 //	GET /healthz                        liveness (the HTTP server is up)
 //

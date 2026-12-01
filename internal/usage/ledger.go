@@ -76,6 +76,12 @@ func (l *Ledger) Observe(source string, rep SessionReport, attribute Attributor,
 	now = now.UTC()
 	prevAt, primed := l.lastSeen[source]
 	start := len(l.entries)
+	// Nothing before keep survives the prune below, so spread does not slice
+	// it. The zero value (no retention) slices the whole span.
+	var keep time.Time
+	if l.Retention > 0 {
+		keep = now.Add(-l.Retention)
+	}
 	for _, s := range rep.Sessions {
 		id := source + "\x00" + s.ID
 		prev := l.seen[id]
@@ -113,7 +119,7 @@ func (l *Ledger) Observe(source string, rep SessionReport, attribute Attributor,
 				continue
 			}
 			k := Key{Source: source, Provider: ProviderOf(source, m), Agent: agent, Model: m}
-			l.spread(k, delta, from, to)
+			l.spread(k, delta, from, to, keep)
 		}
 		l.seen[id] = cur
 		l.seenAt[id] = now
@@ -127,7 +133,14 @@ func (l *Ledger) Observe(source string, rep SessionReport, attribute Attributor,
 // spread distributes t uniformly over [from, to] in slices of at most an hour.
 // A span under an hour is one entry at its end (the common, measured case:
 // growth since the previous collection).
-func (l *Ledger) spread(k Key, t Tokens, from, to time.Time) {
+//
+// The span comes from timestamps in the session logs, which the agents write.
+// A session that claims to start decades ago is millions of hourly slices, and
+// all but the last few would be pruned in the same call. So the slices that
+// fall before keep are added as ONE entry, stamped at from: the sum the caller
+// feeds to the counters is unchanged, every entry at or after keep is the one
+// the full spread would have made, and the work is bounded by the retention.
+func (l *Ledger) spread(k Key, t Tokens, from, to, keep time.Time) {
 	span := to.Sub(from)
 	n := int(span / time.Hour)
 	if span%time.Hour != 0 {
@@ -137,20 +150,36 @@ func (l *Ledger) spread(k Key, t Tokens, from, to time.Time) {
 		l.entries = append(l.entries, Entry{At: to, Key: k, Tokens: t})
 		return
 	}
-	var acc Tokens
-	for i := 1; i <= n; i++ {
-		part := Tokens{
+	// part is the share of t that slices 1..i hold together.
+	part := func(i int) Tokens {
+		return Tokens{
 			Input: t.Input * int64(i) / int64(n), Output: t.Output * int64(i) / int64(n),
 			CacheRead: t.CacheRead * int64(i) / int64(n), CacheCreate: t.CacheCreate * int64(i) / int64(n),
 			Reasoning: t.Reasoning * int64(i) / int64(n), Total: t.Total * int64(i) / int64(n),
 			CostUSD: t.CostUSD * float64(i) / float64(n),
 		}
-		slice := part.Sub(acc)
-		acc = part
-		// Stamp each slice at its midpoint so a window boundary on a slice
-		// edge splits the session proportionally.
-		at := from.Add(span * time.Duration(2*i-1) / time.Duration(2*n))
-		l.entries = append(l.entries, Entry{At: at, Key: k, Tokens: slice})
+	}
+	// Each slice is stamped at its midpoint so a window boundary on a slice
+	// edge splits the session proportionally. The midpoint of slice i is
+	// span*(2i-1)/(2n) after from; quotient and remainder are multiplied
+	// apart because the plain product overflows for a span past 47 days.
+	q, r := span/time.Duration(2*n), span%time.Duration(2*n)
+	mid := func(i int) time.Time {
+		m := time.Duration(2*i - 1)
+		return from.Add(q*m + r*m/time.Duration(2*n))
+	}
+	first := 1
+	if !keep.IsZero() && mid(1).Before(keep) {
+		// Midpoints rise with i: the first slice to keep is the first whose
+		// midpoint is not before keep, or none (first == n+1).
+		first = 1 + sort.Search(n, func(i int) bool { return !mid(i + 1).Before(keep) })
+		l.entries = append(l.entries, Entry{At: from, Key: k, Tokens: part(first - 1)})
+	}
+	acc := part(first - 1)
+	for i := first; i <= n; i++ {
+		p := part(i)
+		l.entries = append(l.entries, Entry{At: mid(i), Key: k, Tokens: p.Sub(acc)})
+		acc = p
 	}
 }
 

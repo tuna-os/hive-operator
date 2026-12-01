@@ -207,6 +207,72 @@ func TestLedgerBackfillSpreadsAcrossSpan(t *testing.T) {
 	}
 }
 
+// The span of a back-fill comes from timestamps in the session logs, which
+// the agents write. One line dated 1970 made a session of half a million
+// hourly slices per model, all allocated before the prune dropped them.
+func TestLedgerBackfillOfAnOldSessionIsBoundedByRetention(t *testing.T) {
+	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	retention := 8 * 24 * time.Hour
+	l := NewLedger(retention)
+	s := Session{ID: "x", First: time.Date(1970, 1, 2, 0, 0, 0, 0, time.UTC), Last: now,
+		Models: map[string]Tokens{
+			"claude-sonnet-5": {Input: 600_000, Output: 400_000, Total: 1_000_000, CostUSD: 10},
+			"claude-opus-5":   {Input: 600_000, Output: 400_000, Total: 1_000_000, CostUSD: 10},
+		}}
+	added := l.Observe("claude", SessionReport{Sessions: []Session{s}}, nil, now)
+
+	// At most one entry per retained hour and one for everything older, per model.
+	if limit := 2 * (int(retention/time.Hour) + 2); len(added) > limit {
+		t.Fatalf("back-fill of a 1970 session added %d entries, want at most %d", len(added), limit)
+	}
+	// The counters grow by what was added: nothing may be lost.
+	var sum Tokens
+	for _, e := range added {
+		sum.Add(e.Tokens)
+	}
+	if sum.Total != 2_000_000 || sum.Input != 1_200_000 || sum.Output != 800_000 || !near(sum.CostUSD, 20) {
+		t.Fatalf("added entries sum to %+v, want the whole session", sum)
+	}
+	// The retained window holds its share of the span, as a full spread gives.
+	span := now.Sub(s.First)
+	want := 2 * 10 * float64(retention) / float64(span)
+	got := 0.0
+	for _, tk := range l.Since(now.Add(-retention)) {
+		got += tk.CostUSD
+	}
+	if got <= 0 || got < want*0.98 || got > want*1.02 {
+		t.Fatalf("cost inside the retention = %v, want about %v", got, want)
+	}
+}
+
+// A span past 47 days overflowed the midpoint product and stamped slices
+// outside the session: before its start, or in the future, where every
+// window counted them.
+func TestLedgerBackfillStampsEverySliceInsideTheSpan(t *testing.T) {
+	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	l := NewLedger(0)
+	first := now.Add(-120 * 24 * time.Hour)
+	s := Session{ID: "x", First: first, Last: now,
+		Models: map[string]Tokens{"claude-sonnet-5": {Total: 1_000_000, CostUSD: 10}}}
+	added := l.Observe("claude", SessionReport{Sessions: []Session{s}}, nil, now)
+	if len(added) != 120*24 {
+		t.Fatalf("120 days back-filled as %d slices, want %d", len(added), 120*24)
+	}
+	for i, e := range added {
+		if e.At.Before(first) || e.At.After(now) {
+			t.Fatalf("slice %d is stamped %s, outside %s .. %s", i, e.At, first, now)
+		}
+	}
+	// Uniform: the last 30 days hold a quarter.
+	got := 0.0
+	for _, tk := range l.Since(now.Add(-30 * 24 * time.Hour)) {
+		got += tk.CostUSD
+	}
+	if !near(got, 2.5) {
+		t.Fatalf("last 30 of 120 days = %v, want 2.5", got)
+	}
+}
+
 func TestLedgerSnapshotRoundTrip(t *testing.T) {
 	now := time.Date(2026, 9, 24, 18, 0, 0, 0, time.UTC)
 	l := NewLedger(time.Hour * 24)

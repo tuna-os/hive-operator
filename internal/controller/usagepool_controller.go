@@ -42,6 +42,38 @@ type UsagePoolReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
 
+// Limits on what a sidecar report may put into status.
+//
+// Agent and model names, and the text of a failed collection, start in the
+// session logs, which the agents write. One status update carries all of
+// them, together with the rotation reading and the pace verdict. If it is
+// refused (a condition message past the CRD's 32768 bytes, or an object past
+// the API server's size limit) none of it is stored, and rotation loses the
+// pool's reading ten minutes later. So nothing from a report is copied into
+// status without a limit, and the lists keep their most-consuming end.
+const (
+	maxStatusName     = 64  // bytes of an agent name, model name or fingerprint
+	maxStatusError    = 300 // bytes of a source's error text
+	maxStatusUnpriced = 16  // unpriced models listed per source
+	maxStatusAgents   = 64  // agents listed per window
+	maxStatusModels   = 8   // models listed per agent
+)
+
+// boundNames returns at most max names, each truncated to maxStatusName.
+func boundNames(in []string, max int) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > max {
+		in = in[:max]
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		out = append(out, truncate(s, maxStatusName))
+	}
+	return out
+}
+
 // defaultSources maps a provider to the ccusage sources that can spend it.
 func defaultSources(provider string) []string {
 	switch provider {
@@ -386,9 +418,9 @@ func (r *UsagePoolReconciler) evaluate(ctx context.Context, pool *hivev1.UsagePo
 			if !want[st.Source] {
 				continue
 			}
-			ss := hivev1.UsageSourceStatus{Namespace: ns, Source: st.Source, Fingerprint: st.Fingerprint,
-				OK: st.OK, Primed: st.Primed, Error: st.Error, LastSuccess: metaTime(st.LastSuccess),
-				UnpricedModels: st.UnpricedModels}
+			ss := hivev1.UsageSourceStatus{Namespace: ns, Source: st.Source, Fingerprint: truncate(st.Fingerprint, maxStatusName),
+				OK: st.OK, Primed: st.Primed, Error: truncate(st.Error, maxStatusError), LastSuccess: metaTime(st.LastSuccess),
+				UnpricedModels: boundNames(st.UnpricedModels, maxStatusUnpriced)}
 			key := st.Source + "\x00" + st.Fingerprint
 			if st.OK {
 				if prev, dup := seenStore[key]; dup && st.Fingerprint != "" {
@@ -500,6 +532,9 @@ func (r *UsagePoolReconciler) evaluate(ctx context.Context, pool *hivev1.UsagePo
 			agents = append(agents, a)
 		}
 		sort.Slice(agents, func(i, j int) bool { return byAgent[agents[i]] > byAgent[agents[j]] })
+		if len(agents) > maxStatusAgents {
+			agents = agents[:maxStatusAgents]
+		}
 		for _, a := range agents {
 			share := 0.0
 			if consumed > 0 {
@@ -511,9 +546,10 @@ func (r *UsagePoolReconciler) evaluate(ctx context.Context, pool *hivev1.UsagePo
 			}
 			bm := byAgentModel[a]
 			sort.Slice(models, func(i, j int) bool { return bm[models[i]] > bm[models[j]] })
-			pool.Status.Agents = append(pool.Status.Agents, hivev1.AgentUsage{Agent: a, Window: p.spec.Name,
-				Consumed: fmtNum(byAgent[a]), Share: fmtNum(share), Models: models})
-			metrics.AgentUsage.WithLabelValues(pool.Name, pool.Spec.Provider, a, p.spec.Name, string(unit)).Set(byAgent[a])
+			name := truncate(a, maxStatusName)
+			pool.Status.Agents = append(pool.Status.Agents, hivev1.AgentUsage{Agent: name, Window: p.spec.Name,
+				Consumed: fmtNum(byAgent[a]), Share: fmtNum(share), Models: boundNames(models, maxStatusModels)})
+			metrics.AgentUsage.WithLabelValues(pool.Name, pool.Spec.Provider, name, p.spec.Name, string(unit)).Set(byAgent[a])
 		}
 	}
 
@@ -554,9 +590,13 @@ func (r *UsagePoolReconciler) evaluate(ctx context.Context, pool *hivev1.UsagePo
 		}
 	}
 	if len(unpriced) > 0 && unit == usage.UnitCostUSD {
+		more := ""
+		if n := len(unpriced) - maxStatusUnpriced; n > 0 {
+			unpriced, more = unpriced[:maxStatusUnpriced], fmt.Sprintf(" and %d more", n)
+		}
 		apiMeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{Type: "Priced", Status: metav1.ConditionFalse,
 			Reason: "UnpricedModels", ObservedGeneration: pool.Generation,
-			Message: fmt.Sprintf("ccusage cannot price %v; their cost counts as 0 — add pricingOverrides to the sidecar's ccusage.json", unpriced)})
+			Message: fmt.Sprintf("ccusage cannot price %v%s; their cost counts as 0 — add pricingOverrides to the sidecar's ccusage.json", unpriced, more)})
 	} else {
 		apiMeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{Type: "Priced", Status: metav1.ConditionTrue,
 			Reason: "AllPriced", Message: "every model consumed is priced", ObservedGeneration: pool.Generation})
