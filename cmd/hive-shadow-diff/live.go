@@ -28,6 +28,7 @@ import (
 	hivev1 "github.com/tuna-os/hive-operator/api/v1alpha1"
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
 	"github.com/tuna-os/hive-operator/internal/rotation"
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
 	"github.com/tuna-os/hive-operator/internal/usage"
 )
 
@@ -172,56 +173,19 @@ func (e *liveEnv) ccleft() error {
 }
 
 // agents reads /api/status (govModel/cadence) for one spoke, overlaid with
-// hive-state.json overrides exactly as the HiveSpoke controller does.
+// hive-state.json overrides, through the read the HiveSpoke controller uses.
 func (e *liveEnv) agents(ns string) ([]rotation.Agent, string, error) {
-	pod, err := e.hive.Pod(e.ctx, ns)
+	snap, err := spokeobs.Read(e.ctx, e.hive, ns)
 	if err != nil {
 		return nil, "", err
-	}
-	tok, err := e.hive.Secret(e.ctx, ns, "hive-secrets", "HIVE_DASHBOARD_TOKEN")
-	if err != nil {
-		return nil, "", err
-	}
-	var st struct {
-		Timestamp string `json:"timestamp"`
-		Agents    []struct {
-			Name, CLI, GovModel, Model, Cadence, PausedTrigger string
-			ReasoningEffort                                    string `json:"reasoningEffort"`
-			Paused                                             bool
-			OnDemand                                           *bool `json:"onDemand"`
-		} `json:"agents"`
-	}
-	if err := e.hive.GetJSON(e.ctx, ns, pod, tok, "/api/status", &st); err != nil {
-		return nil, "", err
-	}
-	var rt struct {
-		Agents map[string]struct {
-			Backend string `json:"backend_override"`
-			Model   string `json:"model_override"`
-		} `json:"agents"`
-	}
-	if out, err := e.hive.Sh(e.ctx, ns, pod, "cat /data/hive-state.json 2>/dev/null"); err == nil {
-		_ = json.Unmarshal([]byte(out), &rt)
 	}
 	var out []rotation.Agent
-	for _, a := range st.Agents {
-		m := a.Model
-		if a.GovModel != "" {
-			m = a.GovModel
-		}
-		cli := a.CLI
-		if o, ok := rt.Agents[a.Name]; ok {
-			if o.Backend != "" {
-				cli = o.Backend
-			}
-			if o.Model != "" {
-				m = o.Model
-			}
-		}
-		out = append(out, rotation.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.ReasoningEffort, Cadence: a.Cadence,
-			Paused: a.Paused, PausedTrigger: a.PausedTrigger, OnDemand: a.OnDemand != nil && *a.OnDemand})
+	for _, a := range snap.Status.Agents {
+		cli, m := a.Placement(snap.Runtime)
+		out = append(out, rotation.Agent{Name: a.Name, CLI: cli, Model: m, Effort: a.Effort, Cadence: a.Cadence,
+			Paused: a.Paused, PausedTrigger: a.PausedTrigger, OnDemand: a.IsOnDemand()})
 	}
-	return out, st.Timestamp, nil
+	return out, snap.Status.Timestamp, nil
 }
 
 func (e *liveEnv) readings() (map[string]rotation.Reading, string) {
@@ -388,25 +352,11 @@ func runLive(samplePath string) int {
 		totalDiff += diff
 		if in.Primary {
 			var deps []rotation.ContribDeploy
-			if list, err := cs.AppsV1().Deployments("hive-contributors").List(ctx, metav1.ListOptions{}); err == nil {
-				for _, d := range list.Items {
-					cd := rotation.ContribDeploy{Name: d.Name}
-					if d.Spec.Replicas != nil {
-						cd.Replicas = *d.Spec.Replicas
-					}
-					for _, ev := range d.Spec.Template.Spec.Containers[0].Env {
-						switch ev.Name {
-						case "AGENT_BACKEND":
-							cd.Backend = ev.Value
-						case "AGENT_MODEL":
-							cd.Model = ev.Value
-						}
-					}
-					deps = append(deps, cd)
-				}
+			if list, err := cs.AppsV1().Deployments(spokeobs.DefaultContributorNamespace).List(ctx, metav1.ListOptions{}); err == nil {
+				deps = spokeobs.ContribDeploys(list.Items)
 			}
 			var got []string
-			for _, d := range rotation.Contributors(in, deps, "hive-contributors") {
+			for _, d := range rotation.Contributors(in, deps, spokeobs.DefaultContributorNamespace) {
 				got = append(got, d.Line)
 			}
 			want := contributorLines(log)

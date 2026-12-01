@@ -17,6 +17,7 @@ import (
 	"github.com/tuna-os/hive-operator/internal/liveness"
 	"github.com/tuna-os/hive-operator/internal/metrics"
 	"github.com/tuna-os/hive-operator/internal/rotation"
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
 )
 
 // LivenessAPI is what the watchdog and nudge need from a spoke, bound to its
@@ -132,7 +133,7 @@ func (b boundAPI) Pane(ctx context.Context, ns, agent string) (string, error) {
 }
 
 func (b boundAPI) Governor(ctx context.Context, ns string) (string, error) {
-	return b.c.Sh(ctx, ns, b.pod, `sed -n "/^governor:/,/^[a-z_]*:/p" /data/hive.yaml.runtime`)
+	return b.c.Sh(ctx, ns, b.pod, spokeobs.GovernorScript)
 }
 
 func (b boundAPI) Restart(ctx context.Context, ns, agent string, fixPerms bool) (string, error) {
@@ -552,8 +553,8 @@ func (r *HiveSpokeReconciler) nudgePass(ctx context.Context, sp *hivev1.HiveSpok
 			}
 		}
 	}
-	in.BudgetPctUsed, _ = numFrom(li.budget, "BUDGET_PCT_USED")
-	in.BudgetWeekly, _ = numFrom(li.budget, "BUDGET_WEEKLY")
+	in.BudgetPctUsed, _ = spokeobs.Number(li.budget, "BUDGET_PCT_USED")
+	in.BudgetWeekly, _ = spokeobs.Number(li.budget, "BUDGET_WEEKLY")
 	if api == nil {
 		in.CadencesErr = true
 	} else if gov, err := api.Governor(ctx, sp.Spec.Namespace); err != nil {

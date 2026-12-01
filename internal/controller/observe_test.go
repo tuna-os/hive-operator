@@ -1,6 +1,10 @@
 package controller
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/tuna-os/hive-operator/internal/spokeobs"
+)
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -8,8 +12,8 @@ func boolPtr(b bool) *bool { return &b }
 // most: /api/status can lag a switch/model write, so the persisted override
 // journal must win whenever it names a backend or model.
 func TestObserveAgentsOverlaysRuntimeOverride(t *testing.T) {
-	agents := []rawAgent{{Name: "scanner", CLI: "muse", Model: "spark"}}
-	runtime := runtimeStateFile{Agents: map[string]runtimeAgentOverride{
+	agents := []spokeobs.Agent{{Name: "scanner", CLI: "muse", Model: "spark"}}
+	runtime := spokeobs.RuntimeState{Agents: map[string]spokeobs.Override{
 		"scanner": {Backend: "codex", Model: "gpt-luna"},
 	}}
 	obs := observeAgents(agents, runtime, nil, nil)
@@ -22,8 +26,8 @@ func TestObserveAgentsOverlaysRuntimeOverride(t *testing.T) {
 // entry naming only a backend (or only a model) does not blank out the field
 // it left empty.
 func TestObserveAgentsPartialOverrideKeepsUnsetField(t *testing.T) {
-	agents := []rawAgent{{Name: "scanner", CLI: "muse", Model: "spark"}}
-	runtime := runtimeStateFile{Agents: map[string]runtimeAgentOverride{
+	agents := []spokeobs.Agent{{Name: "scanner", CLI: "muse", Model: "spark"}}
+	runtime := spokeobs.RuntimeState{Agents: map[string]spokeobs.Override{
 		"scanner": {Backend: "codex"},
 	}}
 	obs := observeAgents(agents, runtime, nil, nil)
@@ -35,12 +39,12 @@ func TestObserveAgentsPartialOverrideKeepsUnsetField(t *testing.T) {
 // TestObserveAgentsClassifiesExclusively pins the on-demand > paused >
 // running precedence the count gauges depend on.
 func TestObserveAgentsClassifiesExclusively(t *testing.T) {
-	agents := []rawAgent{
+	agents := []spokeobs.Agent{
 		{Name: "a", OnDemand: boolPtr(true), Paused: true},
 		{Name: "b", Paused: true},
 		{Name: "c"},
 	}
-	obs := observeAgents(agents, runtimeStateFile{}, nil, nil)
+	obs := observeAgents(agents, spokeobs.RuntimeState{}, nil, nil)
 	if obs.OnDemand != 1 || obs.Paused != 1 || obs.Running != 1 {
 		t.Fatalf("unexpected classification: onDemand=%d paused=%d running=%d", obs.OnDemand, obs.Paused, obs.Running)
 	}
@@ -49,10 +53,10 @@ func TestObserveAgentsClassifiesExclusively(t *testing.T) {
 // TestObserveAgentsAppliesPinsAndAges confirms pins and previously computed
 // idle ages are attached per-agent by name, independent of ordering.
 func TestObserveAgentsAppliesPinsAndAges(t *testing.T) {
-	agents := []rawAgent{{Name: "supervisor"}, {Name: "scanner"}}
+	agents := []spokeobs.Agent{{Name: "supervisor"}, {Name: "scanner"}}
 	ages := map[string]int64{"supervisor": -1, "scanner": 42}
 	pinned := map[string]bool{"supervisor": true}
-	obs := observeAgents(agents, runtimeStateFile{}, ages, pinned)
+	obs := observeAgents(agents, spokeobs.RuntimeState{}, ages, pinned)
 	byName := map[string]struct {
 		idle   int64
 		pinned bool
