@@ -14,6 +14,8 @@ the hive image version ([`docs/release.md`](docs/release.md)). The remaining
 hive-ops CronJobs are owned by `HiveHousekeeping`, and `hive-shared-auth` is
 replaced by `SharedAuth` ([`docs/housekeeping.md`](docs/housekeeping.md)).
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 <!-- hive-contribute-plea: donated-compute appeal, keep in sync across repos -->
 ## Contribute compute — no code needed
 

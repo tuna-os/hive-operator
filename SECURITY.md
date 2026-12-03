@@ -6,7 +6,21 @@ Do not open a public GitHub issue for a security vulnerability.
 
 Report it privately through GitHub's private vulnerability reporting: open the repository's **Security** tab, choose **Advisories**, then **Report a vulnerability**.
 
+Do not report through public issues, pull requests, discussions, or bot threads.
+
 Include the affected version or commit, the impact, and steps or a proof of concept to reproduce it, if you have them.
+
+## Supported versions
+
+Only the `main` branch and the latest published image receive security fixes.
+
+## Response
+
+We acknowledge reports within 7 days. Fixes and disclosure are coordinated through GitHub Security Advisories.
+
+## Redact sensitive data
+
+Before sending logs, manifests, or output, remove tokens and API keys, shared auth state, kubeconfigs, and provider usage data.
 
 ## Scope
 
