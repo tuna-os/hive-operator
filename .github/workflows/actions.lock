@@ -6,6 +6,8 @@ workflows:
     '.github/workflows/actions-security.yml':
         - 'actions/checkout@v7.0.1'
         - 'zizmorcore/zizmor-action@v0.9.2'
+    '.github/workflows/govulncheck.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/image.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
