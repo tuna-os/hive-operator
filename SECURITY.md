@@ -24,7 +24,7 @@ Before sending logs, manifests, or output, remove tokens and API keys, shared au
 
 ## Scope
 
-hive-operator runs Kubernetes controllers that manage fleet credentials and release scheduling. In the hive namespaces, its permissions include pod exec, Secret reads, and ConfigMap, CronJob and Deployment writes. Outside those namespaces, it can read Nodes, read and update its own `hive.tunaos.org` resources, write events in `default`, and keep its leader-election lease in `hive-system`. [Where the operator has authority](README.md#where-the-operator-has-authority) in the README lists each grant and the manifest that holds it. [DESIGN.md](DESIGN.md) explains why usage collection runs as a read-only sidecar without credentials.
+hive-operator runs Kubernetes controllers that manage fleet credentials and release scheduling. In the hive namespaces, its permissions include pod exec, Secret reads, and ConfigMap, CronJob and Deployment writes. Outside those namespaces, it can read Nodes, read and update its own `hive.tunaos.org` resources, write events in `default`, and keep its leader-election lease in `hive-system`. [Where the operator has authority](README.md#where-the-operator-has-authority) in the README explains how the grant is split across the manifests. [DESIGN.md](DESIGN.md) explains why usage collection runs as a read-only sidecar without credentials.
 
 Report findings in the operator code, its manifests, and the published images (`ghcr.io/tuna-os/hive-operator` and `ghcr.io/tuna-os/hive-operator/hive-usage`).
 
