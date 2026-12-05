@@ -54,6 +54,30 @@ func TestParseSinceRejectsMalformed(t *testing.T) {
 	}
 }
 
+func TestParseSinceCapsTheNumberOfInstants(t *testing.T) {
+	// /v1/usage has no authentication and answers every instant with a pass
+	// over the ledger and a full set of rows, so a request must not be able
+	// to ask for thousands of them.
+	at := "2026-11-19T00:00:00Z"
+	q := url.Values{}
+	for i := 0; i < MaxSince; i++ {
+		q.Add("since", at)
+	}
+	got, err := ParseSince(q)
+	if err != nil || len(got) != MaxSince {
+		t.Fatalf("%d values: got %d instants, err %v; want all of them", MaxSince, len(got), err)
+	}
+
+	q.Add("since", at)
+	got, err = ParseSince(q)
+	if err == nil {
+		t.Fatalf("%d values: got %d instants, want an error", MaxSince+1, len(got))
+	}
+	if got != nil {
+		t.Errorf("got %v alongside the error, want nil", got)
+	}
+}
+
 func TestQueryRoundTripsThroughParseSince(t *testing.T) {
 	a := time.Date(2026, 11, 19, 10, 30, 0, 0, time.FixedZone("x", 2*3600))
 	b := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)

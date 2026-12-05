@@ -90,8 +90,18 @@ func Query(since ...time.Time) string {
 	return "/v1/usage?" + v.Encode()
 }
 
-// ParseSince reads ?since= values.
+// MaxSince is the most ?since= values one request may carry. The controller
+// sends one per quota window plus one; a provider has a handful of windows.
+// Every value costs a pass over the ledger and a full set of rows in the
+// reply, and the endpoint has no authentication, so the count must not be
+// the caller's to choose.
+const MaxSince = 64
+
+// ParseSince reads ?since= values. More than MaxSince is an error.
 func ParseSince(q url.Values) ([]time.Time, error) {
+	if n := len(q["since"]); n > MaxSince {
+		return nil, fmt.Errorf("%d since values, at most %d", n, MaxSince)
+	}
 	var out []time.Time
 	for _, s := range q["since"] {
 		t, err := time.Parse(time.RFC3339, s)

@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +181,102 @@ func TestUsagePoolDedupesSharedStoreAndLearns(t *testing.T) {
 	}
 	if c := apiMeta.FindStatusCondition(got.Status.Conditions, "Reading"); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("stale reading must be flagged: %+v", got.Status.Conditions)
+	}
+}
+
+// Agent names, model names and a failed collection's text start in the
+// session logs, which the agents write. Whatever a sidecar reports, the status
+// must stay small enough to store: the same update carries the rotation
+// reading, and a refused update freezes it.
+func TestUsagePoolStatusStaysSmallWhateverTheSidecarReports(t *testing.T) {
+	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	pool := &hivev1.UsagePool{ObjectMeta: metav1.ObjectMeta{Name: "anthropic"},
+		Spec: hivev1.UsagePoolSpec{Provider: "anthropic", Namespaces: []string{"hive", "hive-reef"},
+			Windows: []hivev1.UsageWindowSpec{{Name: "5h", Duration: metav1.Duration{Duration: 5 * time.Hour}}}}}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithStatusSubresource(&hivev1.UsagePool{}).WithObjects(pool).Build()
+
+	long := strings.Repeat("A", 4000)
+	var unpriced []string
+	for i := 0; i < 500; i++ {
+		unpriced = append(unpriced, fmt.Sprintf("made-up-%03d-%s", i, long))
+	}
+	// 300 agents, 40 models each, every name 4 kB. "top" spends the most.
+	rows := []usage.Row{row("claude", "anthropic", "top", "claude-opus-5-5", 1000)}
+	for a := 0; a < 300; a++ {
+		for m := 0; m < 40; m++ {
+			rows = append(rows, row("claude", "anthropic", fmt.Sprintf("agent-%03d-%s", a, long), fmt.Sprintf("model-%02d-%s", m, long), 1))
+		}
+	}
+	// Two stores (the fingerprints differ past the part status keeps), so both
+	// sources are counted and both lists of unpriced models reach the message.
+	source := func(store string) usage.Report {
+		return usage.Report{Schema: 1, Sources: []usage.SourceStatus{{
+			Source: "claude", Fingerprint: long + store, OK: true, Primed: true, Error: long, UnpricedModels: unpriced}}}
+	}
+	f := &fakeFetcher{
+		reports: map[string]usage.Report{"hive": source("1"), "hive-reef": source("2")},
+		rows:    map[string]map[string][]usage.Row{"hive": {"5h": rows}},
+		starts: map[string]string{
+			now.Add(-5 * time.Hour).Truncate(time.Second).Format(time.RFC3339): "5h",
+		},
+	}
+	r := &UsagePoolReconciler{Client: c, Fetch: f, Now: func() time.Time { return now }}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "anthropic"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got hivev1.UsagePool
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "anthropic"}, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	// The CRD refuses a condition message past 32768 bytes.
+	for _, cnd := range got.Status.Conditions {
+		if len(cnd.Message) > 2000 {
+			t.Errorf("condition %s message is %d bytes", cnd.Type, len(cnd.Message))
+		}
+	}
+	if cnd := apiMeta.FindStatusCondition(got.Status.Conditions, "Priced"); cnd == nil || cnd.Status != metav1.ConditionFalse ||
+		!strings.Contains(cnd.Message, "made-up-000") || !strings.Contains(cnd.Message, "and 16 more") {
+		t.Errorf("Priced must still name unpriced models and say how many it left out: %+v", cnd)
+	}
+	if len(got.Status.Sources) != 2 {
+		t.Fatalf("%d sources, want 2", len(got.Status.Sources))
+	}
+	for _, src := range got.Status.Sources {
+		if len(src.UnpricedModels) > maxStatusUnpriced || len(src.Error) > maxStatusError || len(src.Fingerprint) > maxStatusName {
+			t.Errorf("source: %d unpriced models, %d bytes of error, %d bytes of fingerprint",
+				len(src.UnpricedModels), len(src.Error), len(src.Fingerprint))
+		}
+		if !src.Counted {
+			t.Errorf("%s: two different stores must both be counted", src.Namespace)
+		}
+	}
+	if len(got.Status.Agents) == 0 || len(got.Status.Agents) > maxStatusAgents {
+		t.Fatalf("%d agents listed, want 1..%d", len(got.Status.Agents), maxStatusAgents)
+	}
+	if got.Status.Agents[0].Agent != "top" {
+		t.Errorf("the most-consuming agent must lead the list, got %.40q", got.Status.Agents[0].Agent)
+	}
+	for _, a := range got.Status.Agents {
+		if len(a.Agent) > maxStatusName || len(a.Models) > maxStatusModels {
+			t.Fatalf("agent name of %d bytes with %d models", len(a.Agent), len(a.Models))
+		}
+		for _, m := range a.Models {
+			if len(m) > maxStatusName {
+				t.Fatalf("model name of %d bytes", len(m))
+			}
+		}
+	}
+	// What was left out of the lists is still in the total.
+	if got.Status.Windows[0].Consumed != "13000.0000" {
+		t.Errorf("consumed %s, want every row counted", got.Status.Windows[0].Consumed)
+	}
+	b, err := json.Marshal(got.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 256<<10 {
+		t.Errorf("status is %d bytes", len(b))
 	}
 }
 
