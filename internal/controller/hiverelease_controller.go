@@ -28,6 +28,7 @@ import (
 
 	hivev1 "github.com/tuna-os/hive-operator/api/v1alpha1"
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
+	"github.com/tuna-os/hive-operator/internal/imageresolve"
 	"github.com/tuna-os/hive-operator/internal/metrics"
 	"github.com/tuna-os/hive-operator/internal/registry"
 	"github.com/tuna-os/hive-operator/internal/rotation"
@@ -319,115 +320,22 @@ func (r *HiveReleaseReconciler) nodeArches(ctx context.Context) ([]string, error
 }
 
 // ── desired-image resolution ────────────────────────────────────────────────
+//
+// The rules live in internal/imageresolve; these adapt a HiveRelease to them.
 
 func (r *HiveReleaseReconciler) blocked(hr *hivev1.HiveRelease, digest, version string) bool {
-	for _, l := range [][]string{hr.Spec.Blocklist, hr.Status.Blocklist} {
-		for _, b := range l {
-			if b != "" && (b == digest || b == version) {
-				return true
-			}
-		}
-	}
-	return false
+	return imageresolve.Blocked(digest, version, hr.Spec.Blocklist, hr.Status.Blocklist)
 }
 
-// VersionLabel names a resolved image for humans: the semver tag itself, or
-// for a moving tag the line plus the source revision (v6-latest → v6-5d26aa998c80),
-// matching the hive.tunaos.org/version values already on the cluster.
+// VersionLabel names a resolved image for humans; see imageresolve.VersionLabel.
 func VersionLabel(tag, revision, digest string) string {
-	if _, ok := registry.ParseSemver(tag); ok {
-		return tag
-	}
-	rev := revision
-	if len(rev) > 12 {
-		rev = rev[:12]
-	}
-	line := strings.TrimSuffix(tag, "-latest")
-	switch {
-	case rev != "" && line != "":
-		return line + "-" + rev
-	case rev != "":
-		return "rev-" + rev
-	case tag != "":
-		return tag + "@" + shortDigest(digest)
-	default:
-		return shortDigest(digest)
-	}
-}
-
-func shortDigest(d string) string {
-	d = strings.TrimPrefix(d, "sha256:")
-	if len(d) > 12 {
-		return d[:12]
-	}
-	return d
-}
-
-func toResolved(img registry.Image, pinned bool) hivev1.ResolvedImage {
-	return hivev1.ResolvedImage{Repo: img.Repo, Tag: img.Tag, Digest: img.Digest, Revision: img.Revision,
-		Platforms: img.Platforms, Version: VersionLabel(img.Tag, img.Revision, img.Digest), Pinned: pinned}
+	return imageresolve.VersionLabel(tag, revision, digest)
 }
 
 func (r *HiveReleaseReconciler) resolve(ctx context.Context, hr *hivev1.HiveRelease, t target) (hivev1.ResolvedImage, error) {
-	if r.Registry == nil {
-		return hivev1.ResolvedImage{}, errors.New("no registry client")
-	}
-	if p := t.pin; p != "" {
-		tag, dig := p, ""
-		if i := strings.Index(p, "@"); i >= 0 {
-			tag, dig = p[:i], p[i+1:]
-		} else if strings.HasPrefix(p, "sha256:") {
-			tag, dig = "", p
-		}
-		ref := tag
-		if dig != "" {
-			ref = dig
-		}
-		img, err := r.Registry.Resolve(ctx, t.repo, ref)
-		if err != nil {
-			return hivev1.ResolvedImage{}, fmt.Errorf("pin %s:%s: %w", t.repo, p, err)
-		}
-		img.Tag = tag
-		return toResolved(img, true), nil
-	}
-	tr := string(t.track)
-	if strings.HasPrefix(tr, "^") {
-		re, err := regexp.Compile(tr)
-		if err != nil {
-			return hivev1.ResolvedImage{}, fmt.Errorf("track %q: %w", tr, err)
-		}
-		tags, err := r.Registry.Tags(ctx, t.repo)
-		if err != nil {
-			return hivev1.ResolvedImage{}, fmt.Errorf("%s tags: %w", t.repo, err)
-		}
-		cands := registry.NewestMatching(tags, re)
-		if len(cands) == 0 {
-			return hivev1.ResolvedImage{}, fmt.Errorf("%s: no tag matches %s", t.repo, tr)
-		}
-		for i, tag := range cands {
-			if i >= 10 {
-				break
-			}
-			img, err := r.Registry.Resolve(ctx, t.repo, tag)
-			if errors.Is(err, registry.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return hivev1.ResolvedImage{}, err
-			}
-			res := toResolved(img, false)
-			if r.blocked(hr, res.Digest, res.Version) {
-				continue
-			}
-			return res, nil
-		}
-		return hivev1.ResolvedImage{}, fmt.Errorf("%s: every recent %s release is blocklisted or unpublished", t.repo, tr)
-	}
-	img, err := r.Registry.Resolve(ctx, t.repo, tr)
-	if err != nil {
-		return hivev1.ResolvedImage{}, fmt.Errorf("%s:%s: %w", t.repo, tr, err)
-	}
-	return toResolved(img, false), nil
+	return imageresolve.Resolve(ctx, r.Registry,
+		imageresolve.Target{Repo: t.repo, Track: string(t.track), Pin: t.pin},
+		func(digest, version string) bool { return r.blocked(hr, digest, version) })
 }
 
 // ── observation and planning ───────────────────────────────────────────────
@@ -1192,7 +1100,7 @@ func (r *HiveReleaseReconciler) stepRollingBack(ctx context.Context, hr *hivev1.
 		g.msg = detail
 	}
 	if g.ok {
-		msg := fmt.Sprintf("rolled back from %s to %s: %s; %s blocklisted", rp.Version, rp.PreviousVersion, rp.Reason, shortDigest(rp.Digest))
+		msg := fmt.Sprintf("rolled back from %s to %s: %s; %s blocklisted", rp.Version, rp.PreviousVersion, rp.Reason, imageresolve.ShortDigest(rp.Digest))
 		if len(ts.PlacementsRestored) > 0 {
 			msg += "; restored placements: " + strings.Join(ts.PlacementsRestored, ", ")
 		}
