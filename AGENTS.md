@@ -9,7 +9,7 @@ hive-operator is a Go Kubernetes operator for the tuna-os Hive fleet. It models 
 ## Layout
 
 - `api/v1alpha1/` - CRD types and generated deepcopy code.
-- `internal/controller/` - reconcilers. Other `internal/*` packages hold policy and clients (`rotation`, `liveness`, `usage`, `sharedauth`, `housekeeping`, `hiveclient`, `dashboard`, `metrics`, `registry`).
+- `internal/controller/` - reconcilers. Other `internal/*` packages hold policy and clients (`rotation`, `liveness`, `usage`, `sharedauth`, `housekeeping`, `hiveclient`, `dashboard`, `metrics`, `registry`, `imageresolve`).
 - `cmd/` - `main.go` (manager), `hive-shadow-diff`, `hive-usage`.
 - `config/` - `crd/`, `rbac/`, `manager/` manifests (generated or deployment), `samples/`, `usage/`.
 - `docs/` - promotion and operational runbooks.
