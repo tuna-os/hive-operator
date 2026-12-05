@@ -1,0 +1,1 @@
+config/manager/manager.yaml pins the operator build sha-cd47cd3, which has the usage input bounds and the pinned ccleft account fix. Apply config/manager to roll it out.
