@@ -17,7 +17,7 @@ hive-operator is a Go Kubernetes operator for the tuna-os Hive fleet. It models 
 
 ## Build and test
 
-Targets in `Makefile`: `make generate`, `make manifests`, `make fmt`, `make vet`, `make test` (`go test ./... -count=1`), `make build`, `make all`. CI (`.github/workflows/image.yml`) runs `go build ./...`, `go vet ./...` and `go test ./... -count=1`; CI is the verdict.
+Targets in `Makefile`: `make generate`, `make manifests`, `make fmt`, `make vet`, `make test` (`go test ./... -count=1`), `make build`, `make all`. On every pull request, `ci` (`.github/workflows/ci.yml`) runs `go build ./...`, `go vet ./...` and `go test ./... -count=1`, and `govulncheck` and `actions-security` also gate the PR. [CONTRIBUTING.md](CONTRIBUTING.md#pull-request-checks) says what each one checks and how to run it locally. CI is the verdict.
 
 Do not hand-edit generated files. After API or RBAC changes, regenerate with `make generate` and `make manifests` and commit the diff with the source change.
 
