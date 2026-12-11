@@ -1,0 +1,64 @@
+name: unreleased-fixes
+
+# The operator image that config/manager/manager.yaml pins is this
+# repository's release: the README tells an operator to apply that file. A
+# security fix that is merged and not in the pinned build protects nobody
+# who installs from the manifests, and nothing else says that the pin is
+# due. The pin has fallen behind a fix three times (#122, #163, and the
+# Go 1.27.5 build of 2026-12-11).
+
+on:
+  schedule:
+    - cron: '53 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  unreleased-fixes:
+    name: security fixes waiting for the manifest pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The check reads the history; it refuses a shallow clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the release check
+        # The script and its tests live in tuna-os/gtk-office-suite
+        # (tools/release). The commit is pinned; move it by hand when the
+        # script changes there.
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/gtk-office-suite
+          ref: b0bff11b87e0166f70fcdc1d56ae620f90258675
+          path: .release-check
+          sparse-checkout: tools/release
+          persist-credentials: false
+
+      - name: Fail when a merged security fix has waited over 7 days for the pin
+        # The script compares a branch with its newest release tag. The
+        # release here is the pinned build, so the step tags the commit the
+        # pin names (in this checkout only) and points the script at it.
+        #
+        # A fix counts when its title starts with `fix(security)`, or
+        # starts with `fix` and names an advisory (GO-, GHSA-, CVE-), and
+        # it changes something the two images are built from. A change to
+        # config/ ships when it merges and does not wait for the pin.
+        run: |
+          pin="$(sed -n 's|^ *image: ghcr\.io/tuna-os/hive-operator:sha-\([0-9a-f]\{7,40\}\)$|\1|p' config/manager/manager.yaml)"
+          if [ "$(printf '%s\n' "$pin" | grep -c .)" -ne 1 ]; then
+            echo "config/manager/manager.yaml must pin exactly one ghcr.io/tuna-os/hive-operator:sha-COMMIT image" >&2
+            exit 1
+          fi
+          commit="$(git rev-parse --verify "$pin^{commit}")"
+          git tag "pinned-$pin" "$commit"
+          python3 .release-check/tools/release/check_unreleased_security_fixes.py \
+            --tag-pattern 'pinned-*' \
+            --subject '^fix(\(security\)|.*(GO-[0-9]{4}-|GHSA-|CVE-))' \
+            --path cmd --path internal --path api --path go.mod --path go.sum \
+            --path Dockerfile --path Dockerfile.usage
