@@ -23,7 +23,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: manager
-          image: ghcr.io/tuna-os/hive-operator:sha-cd47cd3
+          image: ghcr.io/tuna-os/hive-operator:sha-4b7825b
           # --watch-namespaces must name exactly the namespaces that have a
           # RoleBinding in config/rbac-fleet. One without a binding stops the
           # manager, because its cache never syncs.

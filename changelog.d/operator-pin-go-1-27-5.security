@@ -1,0 +1,1 @@
+config/manager/manager.yaml pins the operator build sha-4b7825b, which is built with Go 1.27.5 and golang.org/x/net v0.64.0 (GO-2026-7051, GO-2026-7052). Apply config/manager to roll it out.
