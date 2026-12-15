@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hivev1 "github.com/tuna-os/hive-operator/api/v1alpha1"
+	"github.com/tuna-os/hive-operator/internal/healthgate"
 	"github.com/tuna-os/hive-operator/internal/hiveclient"
 	"github.com/tuna-os/hive-operator/internal/imageresolve"
 	"github.com/tuna-os/hive-operator/internal/metrics"
@@ -1133,124 +1135,24 @@ type gateResult struct {
 	agents      []hivev1.AgentPlacementSnapshot
 }
 
-func rolloutDone(dep *appsv1.Deployment) (bool, string) {
-	want := int32(1)
-	if dep.Spec.Replicas != nil {
-		want = *dep.Spec.Replicas
-	}
-	s := dep.Status
-	switch {
-	case s.ObservedGeneration < dep.Generation:
-		return false, fmt.Sprintf("generation %d/%d observed", s.ObservedGeneration, dep.Generation)
-	case s.UpdatedReplicas < want:
-		return false, fmt.Sprintf("%d/%d updated", s.UpdatedReplicas, want)
-	case s.Replicas > want:
-		return false, fmt.Sprintf("%d old replicas terminating", s.Replicas-want)
-	case s.ReadyReplicas < want:
-		return false, fmt.Sprintf("%d/%d ready", s.ReadyReplicas, want)
-	}
-	return true, ""
-}
-
-var badWaiting = map[string]bool{
-	"CrashLoopBackOff": true, "ImagePullBackOff": true, "ErrImagePull": true,
-	"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true, "InvalidImageName": true,
-}
+// rolloutDone and gate adapt internal/healthgate, which holds the rules.
+func rolloutDone(dep *appsv1.Deployment) (bool, string) { return healthgate.RolloutDone(dep) }
 
 // gate measures a target. ok=false,unknown=false is a measured failure;
 // unknown=true means it could not be measured. baseline<0 skips the restart check.
 func (r *HiveReleaseReconciler) gate(ctx context.Context, p plan, baseline int32) gateResult {
-	dep := p.dep
-	if done, detail := rolloutDone(dep); !done {
-		return gateResult{msg: "deployment not ready: " + detail}
-	}
-	if dep.Spec.Replicas != nil && *dep.Spec.Replicas < 1 {
-		return gateResult{msg: "deployment scaled to 0"}
-	}
-	sel, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
-	if err != nil {
-		return gateResult{unknown: true, msg: "bad selector: " + err.Error()}
-	}
+	g := healthgate.Measure(ctx, healthgate.Target{
+		Deployment: p.dep, Container: p.t.container, Spoke: p.t.spoke, HealthURL: p.t.spec.HealthURL,
+	}, baseline, healthgate.Probes{List: r.listPods, Spoke: r.Probe, HTTP: r.HTTP})
+	return gateResult{ok: g.OK, unknown: g.Unknown, msg: g.Msg, pod: g.Pod, restarts: g.Restarts, agents: g.Agents}
+}
+
+func (r *HiveReleaseReconciler) listPods(ctx context.Context, ns string, sel labels.Selector) ([]corev1.Pod, error) {
 	var pods corev1.PodList
-	if err := r.reader().List(ctx, &pods, client.InNamespace(dep.Namespace), client.MatchingLabelsSelector{Selector: sel}); err != nil {
-		return gateResult{unknown: true, msg: "cannot list pods: " + err.Error()}
+	if err := r.reader().List(ctx, &pods, client.InNamespace(ns), client.MatchingLabelsSelector{Selector: sel}); err != nil {
+		return nil, err
 	}
-	var pod *corev1.Pod
-	for i := range pods.Items {
-		pp := &pods.Items[i]
-		if pp.DeletionTimestamp != nil {
-			continue
-		}
-		if pod == nil || pod.CreationTimestamp.Before(&pp.CreationTimestamp) {
-			pod = pp
-		}
-	}
-	if pod == nil {
-		return gateResult{msg: "no live pod"}
-	}
-	g := gateResult{pod: pod}
-	var cs *corev1.ContainerStatus
-	for i := range pod.Status.ContainerStatuses {
-		if pod.Status.ContainerStatuses[i].Name == p.t.container {
-			cs = &pod.Status.ContainerStatuses[i]
-		}
-	}
-	if cs == nil {
-		g.msg = "pod " + pod.Name + " has no status for container " + p.t.container
-		return g
-	}
-	g.restarts = cs.RestartCount
-	if w := cs.State.Waiting; w != nil && badWaiting[w.Reason] {
-		g.msg = "pod " + pod.Name + ": " + w.Reason
-		return g
-	}
-	if baseline >= 0 && cs.RestartCount > baseline {
-		g.msg = fmt.Sprintf("pod %s restarted (%d → %d)", pod.Name, baseline, cs.RestartCount)
-		return g
-	}
-	if !cs.Ready {
-		g.msg = "pod " + pod.Name + " not ready"
-		return g
-	}
-	switch {
-	case p.t.spoke:
-		if r.Probe == nil {
-			return gateResult{unknown: true, msg: "no hive probe"}
-		}
-		code, err := r.Probe.Health(ctx, dep.Namespace, pod.Name)
-		if err != nil {
-			g.unknown, g.msg = true, err.Error()
-			return g
-		}
-		if code != 200 {
-			g.msg = fmt.Sprintf("/api/health HTTP %d", code)
-			return g
-		}
-		agents, err := r.Probe.Agents(ctx, dep.Namespace, pod.Name)
-		if err != nil {
-			g.unknown, g.msg = true, err.Error()
-			return g
-		}
-		g.agents = agents
-		g.ok, g.msg = true, fmt.Sprintf("health 200, %d agents", len(agents))
-	case p.t.spec.HealthURL != "":
-		if r.HTTP == nil {
-			return gateResult{unknown: true, msg: "no http prober"}
-		}
-		code, err := r.HTTP.Get(ctx, p.t.spec.HealthURL)
-		if err != nil {
-			g.unknown, g.msg = true, err.Error()
-			return g
-		}
-		if code != 200 {
-			g.msg = fmt.Sprintf("%s HTTP %d", p.t.spec.HealthURL, code)
-			return g
-		}
-		g.ok, g.msg = true, p.t.spec.HealthURL+" 200"
-	default:
-		g.ok, g.msg = true, "pod ready"
-	}
-	return g
+	return pods.Items, nil
 }
 
 func lostAgents(before, after []hivev1.AgentPlacementSnapshot) []string {
