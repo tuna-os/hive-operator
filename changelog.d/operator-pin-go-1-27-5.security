@@ -1,0 +1,1 @@
+config/manager/manager.yaml pins the operator build sha-c54c1d2. It is built with Go 1.27.5 and golang.org/x/net v0.64.0 (GO-2026-7051, GO-2026-7052), and it has the bounded shared-auth file reads and the top-level permission sweeps. Apply config/manager to roll it out.
