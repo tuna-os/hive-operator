@@ -7,7 +7,7 @@ hive-operator is a Go Kubernetes operator. It reconciles Hive custom resources, 
 Install or provide these before running commands:
 
 - Git.
-- Go 1.27.2 or newer. The module declares Go 1.26.0; CI pins its exact Go version in `.github/workflows/ci.yml` and `.github/workflows/image.yml` (`go-version`), and both container build files use the `golang:1.27` image.
+- Go at or above the version in the `go` line of `go.mod`. With `GOTOOLCHAIN=local`, an older Go refuses to build the module; with the default `GOTOOLCHAIN=auto`, it downloads that version first. CI pins its exact Go version in `.github/workflows/ci.yml` and `.github/workflows/image.yml` (`go-version`), and both container build files use the `golang:1.27` image.
 - GNU Make for the repository targets in `Makefile`.
 - `kubectl` and a kubeconfig for `make deploy`, `make run`, sample resources, and shadow-diff checks. Unit tests and local builds do not need a cluster.
 - Docker for `make docker-build` and `make docker-build-usage`.
@@ -81,6 +81,12 @@ Three workflows run on every pull request, and each one can fail it:
   ```
 
   Its `zizmor` job fails on any finding from the [zizmor](https://github.com/zizmorcore/zizmor) workflow linter, at the version pinned in the workflow.
+
+## Scheduled checks
+
+`unreleased-fixes` (`.github/workflows/unreleased-fixes.yml`) runs daily and does not run on pull requests. Operators install the image that `config/manager/manager.yaml` pins, so a security fix protects nobody until that pin includes it. The check fails when a merged security fix has waited more than 7 days for the pin. A commit counts as a security fix when its title starts with `fix(security)`, or starts with `fix` and names a `GO-`, `GHSA-` or `CVE-` advisory, and it changes `cmd`, `internal`, `api`, `go.mod`, `go.sum`, `Dockerfile` or `Dockerfile.usage`. Changes under `config/` ship when they merge and do not count.
+
+To clear it, move the pin. The `image` workflow publishes each `main` commit as `ghcr.io/tuna-os/hive-operator:sha-<short-sha>`. Set the `image:` line in `config/manager/manager.yaml` to the tag of a `main` commit that contains the fix, and say in the pull request what changed between the two builds that an operator must apply as well (CRDs, RBAC or new flags).
 
 ## Run locally against Kubernetes
 
