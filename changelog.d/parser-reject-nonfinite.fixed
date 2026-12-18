@@ -1,0 +1,1 @@
+Provider usage readings and pace-history samples with NaN or infinite values (for example "NaN% used") are now rejected or read as unknown instead of reaching pool calculations, and an overflowing ccusage session cost reads as 0 instead of failing JSON encoding.

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ func decodeSample(provider, line string) (usage.PaceSample, bool) {
 	}
 	ts, err1 := strconv.ParseInt(f[0], 10, 64)
 	pct, err2 := strconv.ParseFloat(f[2], 64)
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || !finite(pct) {
 		return usage.PaceSample{}, false
 	}
 	s := usage.PaceSample{TS: ts, Provider: provider, Slot: f[1], Pct: pct}
@@ -77,9 +78,14 @@ func decodeSample(provider, line string) (usage.PaceSample, bool) {
 		s.Used, _ = strconv.ParseFloat(f[4], 64)
 		s.Limit, _ = strconv.ParseFloat(f[5], 64)
 		s.HasUsed = true
+		if !finite(s.Used) || !finite(s.Limit) {
+			return usage.PaceSample{}, false
+		}
 	}
 	return s, true
 }
+
+func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 func poolHistory(pool *hivev1.UsagePool) []usage.PaceSample {
 	var out []usage.PaceSample

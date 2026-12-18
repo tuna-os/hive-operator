@@ -25,6 +25,7 @@ package usage
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -170,6 +171,15 @@ func parseTime(s string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
+// finiteOrZero maps NaN and ±Inf to 0. A cost that overflowed carries no
+// information, and json.Marshal rejects it, which would fail the whole report.
+func finiteOrZero(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return f
+}
+
 func normalise(rs rawSession) (Session, error) {
 	s := Session{ID: rs.SessionID, Project: rs.ProjectPath, Models: map[string]Tokens{}}
 	var err error
@@ -189,6 +199,7 @@ func normalise(rs rawSession) (Session, error) {
 				Total:   b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheCreationTokens,
 				CostUSD: b.Cost,
 			})
+			t.CostUSD = finiteOrZero(t.CostUSD)
 			s.Models[b.ModelName] = t
 		}
 	case len(rs.Models) > 0:
@@ -212,7 +223,9 @@ func normalise(rs rawSession) (Session, error) {
 			m := rs.Models[n]
 			share := 0.0
 			if sessTokens > 0 {
-				share = cost * float64(m.TotalTokens) / float64(sessTokens)
+				// Scale by the ratio, not the product: cost*tokens overflows
+				// to +Inf for a large cost, and JSON cannot encode Inf.
+				share = finiteOrZero(cost * (float64(m.TotalTokens) / float64(sessTokens)))
 			}
 			s.Models[n] = Tokens{
 				Input: m.InputTokens, Output: m.OutputTokens,
