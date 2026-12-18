@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -34,7 +35,7 @@ func ParseProbeValue(v string) ProbeReading {
 	f := strings.Fields(v)
 	switch {
 	case len(f) >= 2 && strings.HasSuffix(f[0], "%") && f[1] == "used":
-		if n, err := strconv.ParseFloat(strings.TrimSuffix(f[0], "%"), 64); err == nil {
+		if n, err := strconv.ParseFloat(strings.TrimSuffix(f[0], "%"), 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
 			r.Percent = n
 		}
 		r.Note = strings.Join(f[2:], " ")
