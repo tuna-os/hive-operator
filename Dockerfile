@@ -1,6 +1,6 @@
 # Base images are pinned to multi-arch index digests for reproducibility and
 # supply-chain safety; Renovate keeps the digests current.
-FROM golang:1.27@sha256:7e640138cb2c2135ae4b584f492baf015bcb1430e1442a115ea4cb88fa6e6e43 AS build
+FROM golang:1.27@sha256:6d027efad34ec364b07fab03a7e27202f8be911509c6145fd7c35cdc5f251f3c AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

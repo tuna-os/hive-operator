@@ -1,14 +1,14 @@
 # hive-usage: the per-hive-pod usage sidecar (cmd/hive-usage) plus a pinned
 # ccusage binary. ccusage ships a static-pie Rust build per platform on npm as
 # @ccusage/ccusage-<os>-<arch>; no Node runtime is needed.
-FROM golang:1.27@sha256:7e640138cb2c2135ae4b584f492baf015bcb1430e1442a115ea4cb88fa6e6e43 AS build
+FROM golang:1.27@sha256:6d027efad34ec364b07fab03a7e27202f8be911509c6145fd7c35cdc5f251f3c AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/hive-usage ./cmd/hive-usage
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS ccusage
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS ccusage
 # Bump both together; the integrity is npm's dist.integrity for the tarball:
 #   curl -s https://registry.npmjs.org/@ccusage/ccusage-linux-x64/<v> | jq -r .dist.integrity
 ARG CCUSAGE_VERSION=20.0.24
