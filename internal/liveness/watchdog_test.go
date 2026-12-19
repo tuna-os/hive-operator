@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	hivev1 "github.com/tuna-os/hive-operator/api/v1alpha1"
 	"github.com/tuna-os/hive-operator/internal/rotation"
 	"github.com/tuna-os/hive-operator/internal/usage"
 )
@@ -676,4 +678,137 @@ func TestGoldenWatchdog20261001T1540(t *testing.T) {
 	if heal.Kind != KindRestart || heal.CLI != "muse" || heal.State != StateStalled {
 		t.Fatalf("%+v", heal)
 	}
+}
+
+func TestJournalStatusRoundTrip(t *testing.T) {
+	empty := Journal{
+		Heals:  map[string]Heal{},
+		Panes:  map[string]PaneSeen{},
+		Resets: map[string]time.Time{},
+	}
+	if got := JournalFromStatus(nil); !reflect.DeepEqual(got, empty) {
+		t.Fatalf("nil status = %#v, want %#v", got, empty)
+	}
+
+	full := Journal{
+		Heals: map[string]Heal{
+			"scanner":   {Count: 2, Last: t0.Add(-10 * time.Minute)},
+			"architect": {Count: 1, Last: t0.Add(-5 * time.Minute)},
+		},
+		Panes: map[string]PaneSeen{
+			"guide":   {Hash: "abc123", Since: t0.Add(-30 * time.Minute)},
+			"analyst": {Hash: "def456", Since: t0.Add(-15 * time.Minute)},
+		},
+		Resets: map[string]time.Time{
+			"openai":    t0.Add(20 * time.Minute),
+			"anthropic": t0.Add(40 * time.Minute),
+		},
+		HygieneAt: t0.Add(-45 * time.Minute),
+	}
+
+	// Ensure the full case exercises every field on Journal so a newly added
+	// field without round-trip coverage cannot silently pass.
+	fv := reflect.ValueOf(full)
+	for i := 0; i < fv.NumField(); i++ {
+		f := fv.Field(i)
+		if f.IsZero() || (f.Kind() == reflect.Map && f.Len() == 0) {
+			t.Fatalf("full test fixture field %s must be populated", fv.Type().Field(i).Name)
+		}
+	}
+
+	cases := []struct {
+		name string
+		in   Journal
+		want Journal
+	}{
+		{
+			name: "zero journal initializes maps",
+			in:   Journal{},
+			want: empty,
+		},
+		{
+			name: "hygiene timestamp only",
+			in:   Journal{HygieneAt: t0},
+			want: Journal{
+				Heals:     map[string]Heal{},
+				Panes:     map[string]PaneSeen{},
+				Resets:    map[string]time.Time{},
+				HygieneAt: t0,
+			},
+		},
+		{
+			name: "maps without hygiene timestamp",
+			in: Journal{
+				Heals:  map[string]Heal{"scanner": {Count: 3, Last: t0.Add(-2 * time.Minute)}},
+				Panes:  map[string]PaneSeen{"guide": {Hash: "h1", Since: t0.Add(-3 * time.Minute)}},
+				Resets: map[string]time.Time{"openai": t0.Add(time.Hour)},
+			},
+			want: Journal{
+				Heals:  map[string]Heal{"scanner": {Count: 3, Last: t0.Add(-2 * time.Minute)}},
+				Panes:  map[string]PaneSeen{"guide": {Hash: "h1", Since: t0.Add(-3 * time.Minute)}},
+				Resets: map[string]time.Time{"openai": t0.Add(time.Hour)},
+			},
+		},
+		{
+			name: "every journal field",
+			in:   full,
+			want: full,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status := JournalToStatus(tc.in)
+			if tc.in.HygieneAt.IsZero() && status.HygieneAt != nil {
+				t.Fatalf("expected nil HygieneAt for zero time, got %v", status.HygieneAt)
+			}
+			if got := JournalFromStatus(status); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("round-trip = %#v, want %#v", got, tc.want)
+			}
+
+			raw, err := json.Marshal(status)
+			if err != nil {
+				t.Fatalf("marshal status: %v", err)
+			}
+			var decoded hivev1.LivenessJournal
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal status: %v", err)
+			}
+			if got := JournalFromStatus(&decoded); !reflect.DeepEqual(journalUTC(got), tc.want) {
+				t.Fatalf("json round-trip = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+
+	st := JournalToStatus(full)
+	if st.Heals[0].Agent != "architect" || st.Heals[1].Agent != "scanner" {
+		t.Fatalf("heals not sorted: %+v", st.Heals)
+	}
+	if st.Panes[0].Agent != "analyst" || st.Panes[1].Agent != "guide" {
+		t.Fatalf("panes not sorted: %+v", st.Panes)
+	}
+	if st.Resets[0].Provider != "anthropic" || st.Resets[1].Provider != "openai" {
+		t.Fatalf("resets not sorted: %+v", st.Resets)
+	}
+}
+
+func journalUTC(j Journal) Journal {
+	out := Journal{
+		Heals:     make(map[string]Heal, len(j.Heals)),
+		Panes:     make(map[string]PaneSeen, len(j.Panes)),
+		Resets:    make(map[string]time.Time, len(j.Resets)),
+		HygieneAt: j.HygieneAt.UTC(),
+	}
+	for k, v := range j.Heals {
+		v.Last = v.Last.UTC()
+		out.Heals[k] = v
+	}
+	for k, v := range j.Panes {
+		v.Since = v.Since.UTC()
+		out.Panes[k] = v
+	}
+	for k, v := range j.Resets {
+		out.Resets[k] = v.UTC()
+	}
+	return out
 }

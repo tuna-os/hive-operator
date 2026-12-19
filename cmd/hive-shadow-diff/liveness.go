@@ -259,35 +259,32 @@ func (e *liveEnv) livenessSpoke(ns string) (*liveSpoke, error) {
 // operatorJournal reads a deployed operator's liveness journal for a spoke
 // (empty when the operator does not run liveness yet).
 func operatorJournal(ctx context.Context, cfg *rest.Config, name string) liveness.Journal {
-	j := liveness.Journal{Heals: map[string]liveness.Heal{}, Panes: map[string]liveness.PaneSeen{}, Resets: map[string]time.Time{}}
 	dc, err := dynamic.NewForConfig(cfg)
 	if err != nil {
-		return j
+		return liveness.JournalFromStatus(nil)
 	}
 	u, err := dc.Resource(schema.GroupVersionResource{Group: "hive.tunaos.org", Version: "v1alpha1", Resource: "hivespokes"}).
 		Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return j
+		return liveness.JournalFromStatus(nil)
 	}
-	raw, _, _ := unstructuredField(u.Object, "status", "liveness", "journal")
-	b, _ := json.Marshal(raw)
+	return decodeOperatorJournal(u.Object)
+}
+
+func decodeOperatorJournal(obj map[string]any) liveness.Journal {
+	raw, ok, _ := unstructuredField(obj, "status", "liveness", "journal")
+	if !ok || raw == nil {
+		return liveness.JournalFromStatus(nil)
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return liveness.JournalFromStatus(nil)
+	}
 	var lj hivev1.LivenessJournal
 	if json.Unmarshal(b, &lj) != nil {
-		return j
+		return liveness.JournalFromStatus(nil)
 	}
-	for _, h := range lj.Heals {
-		j.Heals[h.Agent] = liveness.Heal{Count: int(h.Count), Last: h.Last.Time}
-	}
-	for _, p := range lj.Panes {
-		j.Panes[p.Agent] = liveness.PaneSeen{Hash: p.Hash, Since: p.Since.Time}
-	}
-	for _, r := range lj.Resets {
-		j.Resets[r.Provider] = r.At.Time
-	}
-	if lj.HygieneAt != nil {
-		j.HygieneAt = lj.HygieneAt.Time
-	}
-	return j
+	return liveness.JournalFromStatus(&lj)
 }
 
 func unstructuredField(obj map[string]any, path ...string) (any, bool, error) {

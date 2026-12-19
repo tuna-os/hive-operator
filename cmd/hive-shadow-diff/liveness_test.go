@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/tuna-os/hive-operator/internal/liveness"
 )
 
 // The live 15:40Z school watchdog healed a stalled scanner; the operator,
@@ -63,5 +67,46 @@ hive-reef      quality        idle 400m > 360m (longest cadence 180m x2) — wou
 		if want[r.agent] != r.class {
 			t.Errorf("%s: %s, want %s", r.agent, r.class, want[r.agent])
 		}
+	}
+}
+
+func TestDecodeOperatorJournal(t *testing.T) {
+	empty := liveness.Journal{
+		Heals:  map[string]liveness.Heal{},
+		Panes:  map[string]liveness.PaneSeen{},
+		Resets: map[string]time.Time{},
+	}
+	if got := decodeOperatorJournal(map[string]any{}); !reflect.DeepEqual(got, empty) {
+		t.Fatalf("missing journal = %#v, want %#v", got, empty)
+	}
+
+	now := time.Date(2026, 10, 1, 15, 40, 0, 0, time.UTC)
+	want := liveness.Journal{
+		Heals:     map[string]liveness.Heal{"scanner": {Count: 2, Last: now.Add(-10 * time.Minute)}},
+		Panes:     map[string]liveness.PaneSeen{"guide": {Hash: "abc", Since: now.Add(-20 * time.Minute)}},
+		Resets:    map[string]time.Time{"openai": now.Add(30 * time.Minute)},
+		HygieneAt: now.Add(-45 * time.Minute),
+	}
+	raw, err := json.Marshal(liveness.JournalToStatus(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jmap map[string]any
+	if err := json.Unmarshal(raw, &jmap); err != nil {
+		t.Fatal(err)
+	}
+	obj := map[string]any{
+		"status": map[string]any{
+			"liveness": map[string]any{
+				"journal": jmap,
+			},
+		},
+	}
+	got := decodeOperatorJournal(obj)
+	if !got.HygieneAt.Equal(want.HygieneAt) || len(got.Heals) != 1 || len(got.Panes) != 1 || len(got.Resets) != 1 ||
+		got.Heals["scanner"].Count != want.Heals["scanner"].Count || !got.Heals["scanner"].Last.Equal(want.Heals["scanner"].Last) ||
+		got.Panes["guide"].Hash != want.Panes["guide"].Hash || !got.Panes["guide"].Since.Equal(want.Panes["guide"].Since) ||
+		!got.Resets["openai"].Equal(want.Resets["openai"]) {
+		t.Fatalf("decodeOperatorJournal = %#v, want %#v", got, want)
 	}
 }

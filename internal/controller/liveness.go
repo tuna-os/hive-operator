@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -229,55 +228,6 @@ func livenessNextDue(sp *hivev1.HiveSpoke) time.Time {
 	return next
 }
 
-func journalFromStatus(j *hivev1.LivenessJournal) liveness.Journal {
-	out := liveness.Journal{Heals: map[string]liveness.Heal{}, Panes: map[string]liveness.PaneSeen{}, Resets: map[string]time.Time{}}
-	if j == nil {
-		return out
-	}
-	for _, h := range j.Heals {
-		out.Heals[h.Agent] = liveness.Heal{Count: int(h.Count), Last: h.Last.Time}
-	}
-	for _, p := range j.Panes {
-		out.Panes[p.Agent] = liveness.PaneSeen{Hash: p.Hash, Since: p.Since.Time}
-	}
-	for _, r := range j.Resets {
-		out.Resets[r.Provider] = r.At.Time
-	}
-	if j.HygieneAt != nil {
-		out.HygieneAt = j.HygieneAt.Time
-	}
-	return out
-}
-
-func journalToStatus(j liveness.Journal) *hivev1.LivenessJournal {
-	out := &hivev1.LivenessJournal{}
-	for _, a := range sortedKeys(j.Heals) {
-		h := j.Heals[a]
-		out.Heals = append(out.Heals, hivev1.HealRecord{Agent: a, Count: int32(h.Count), Last: metav1.NewTime(h.Last)})
-	}
-	for _, a := range sortedKeys(j.Panes) {
-		p := j.Panes[a]
-		out.Panes = append(out.Panes, hivev1.PaneRecord{Agent: a, Hash: p.Hash, Since: metav1.NewTime(p.Since)})
-	}
-	for _, p := range sortedKeys(j.Resets) {
-		out.Resets = append(out.Resets, hivev1.ProviderReset{Provider: p, At: metav1.NewTime(j.Resets[p])})
-	}
-	if !j.HygieneAt.IsZero() {
-		t := metav1.NewTime(j.HygieneAt)
-		out.HygieneAt = &t
-	}
-	return out
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // liveness runs the watchdog (every 5 min) and nudge (every 30 min) passes
 // for one spoke under spec.livenessMode.
 func (r *HiveSpokeReconciler) liveness(ctx context.Context, sp *hivev1.HiveSpoke, li livenessInputs, api LivenessAPI, now time.Time) {
@@ -347,7 +297,7 @@ func (r *HiveSpokeReconciler) watchdogPass(ctx context.Context, sp *hivev1.HiveS
 	r.qualityBudgetBlocks(ctx, &rin)
 
 	in := liveness.Input{Now: now, Snapshot: li.snapshot, Agents: li.agents, LivePane: map[string]string{},
-		Pins: map[string]bool{}, Rotation: rin, Journal: journalFromStatus(st.Journal), Policy: pol}
+		Pins: map[string]bool{}, Rotation: rin, Journal: liveness.JournalFromStatus(st.Journal), Policy: pol}
 	for _, p := range sp.Spec.Pins {
 		in.Pins[p.Agent] = true
 	}
@@ -418,7 +368,7 @@ func (r *HiveSpokeReconciler) watchdogPass(ctx context.Context, sp *hivev1.HiveS
 		st.WatchdogPlan = append(st.WatchdogPlan, s)
 	}
 	st.WatchdogPlanText = liveness.Render(plan.Lines, plan.Actions, outcomes)
-	st.Journal = journalToStatus(journal)
+	st.Journal = liveness.JournalToStatus(journal)
 
 	reason, status := "Planned", metav1.ConditionTrue
 	msg := fmt.Sprintf("%d agent(s) healed (%s)", plan.Healed, mode)
