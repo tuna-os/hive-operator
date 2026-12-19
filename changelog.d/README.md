@@ -29,3 +29,9 @@ git add changelog.d/pinned-ccleft-account-rotation.fixed
 Nothing compiles these fragments yet: there is no `CHANGELOG.md` and no
 release step that collects them. Until one exists, they are the record of
 user-visible changes, one file per pull request.
+
+One check reads the names. `.github/workflows/unreleased-fixes.yml` counts a
+commit that adds or changes a `.security` fragment as a security fix that
+waits for the pin in `config/manager/manager.yaml`, and fails when one has
+waited over 7 days. A pull request that only moves that pin names its
+fragment `operator-pin-<slug>.security`; the check leaves those out.
