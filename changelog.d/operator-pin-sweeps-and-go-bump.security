@@ -1,0 +1,1 @@
+The manager image pin moves to sha-c9f4cb0, which carries the Go 1.27.5 and x/net v0.64.0 bumps for GO-2026-7051 and GO-2026-7052 and the bounded shared-auth reads and top-level-only permission sweeps. Apply the manifest to roll out the image.
