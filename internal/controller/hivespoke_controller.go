@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -56,6 +57,21 @@ type HiveSpokeReconciler struct {
 // +kubebuilder:rbac:groups=hive.tunaos.org,resources=hivespokes,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=hive.tunaos.org,resources=hivespokes/status,verbs=get;update;patch
 
+// publishAgentMetrics replaces one spoke's per-agent series. It clears only
+// that spoke's label sets so other spokes' series survive, and stale
+// agent/backend/model/trigger tuples for this spoke are dropped.
+func publishAgentMetrics(spoke string, agents []hivev1.AgentState, ages map[string]int64) {
+	l := prometheus.Labels{"spoke": spoke}
+	metrics.AgentIdleSeconds.DeletePartialMatch(l)
+	metrics.AgentPaused.DeletePartialMatch(l)
+	for _, a := range agents {
+		metrics.AgentPaused.WithLabelValues(spoke, a.Name, a.PausedTrigger).Set(b2f(a.Paused))
+		if v, ok := ages[a.Name]; ok && v >= 0 {
+			metrics.AgentIdleSeconds.WithLabelValues(spoke, a.Name, a.Backend, a.Model).Set(float64(v))
+		}
+	}
+}
+
 // Reconcile reads spoke state and publishes metrics.
 func (r *HiveSpokeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var sp hivev1.HiveSpoke
@@ -95,13 +111,7 @@ func (r *HiveSpokeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	obs := observeAgents(sr.Agents, snap.Runtime, ages, pinned)
 	sp.Status.Agents = obs.Agents
-	metrics.AgentIdleSeconds.Reset()
-	for _, a := range obs.Agents {
-		metrics.AgentPaused.WithLabelValues(sp.Name, a.Name, a.PausedTrigger).Set(b2f(a.Paused))
-		if v, ok := ages[a.Name]; ok && v >= 0 {
-			metrics.AgentIdleSeconds.WithLabelValues(sp.Name, a.Name, a.Backend, a.Model).Set(float64(v))
-		}
-	}
+	publishAgentMetrics(sp.Name, obs.Agents, ages)
 	metrics.AgentsTotal.WithLabelValues(sp.Name, "running").Set(float64(obs.Running))
 	metrics.AgentsTotal.WithLabelValues(sp.Name, "paused").Set(float64(obs.Paused))
 	metrics.AgentsTotal.WithLabelValues(sp.Name, "on_demand").Set(float64(obs.OnDemand))
