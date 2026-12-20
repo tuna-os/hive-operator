@@ -36,8 +36,8 @@ jobs:
           go vet ./...
           go test ./... -count=1
 
-      # GHA cache export needs the docker-container driver; the default docker
-      # driver rejects it with "Cache export is not supported".
+      # Registry cache export with mode=max needs the docker-container driver;
+      # the default docker driver rejects it with "Cache export is not supported".
       - uses: docker/setup-buildx-action@v4.4.1
 
       - uses: docker/login-action@v4.8.0
@@ -61,8 +61,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
 
       # The hive-usage sidecar: same repo, same tags, separate image, so the
       # sidecar in the hive pods and the operator can be rolled independently.
@@ -82,5 +82,5 @@ jobs:
           push: true
           tags: ${{ steps.meta-usage.outputs.tags }}
           labels: ${{ steps.meta-usage.outputs.labels }}
-          cache-from: type=gha,scope=hive-usage
-          cache-to: type=gha,mode=max,scope=hive-usage
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/hive-usage:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}/hive-usage:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
