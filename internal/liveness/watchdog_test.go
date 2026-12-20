@@ -3,6 +3,7 @@ package liveness
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strconv"
@@ -347,6 +348,9 @@ func TestWatchdogHealPerClassification(t *testing.T) {
 			if c.state == StateWizard && (p.Actions[0].Kind != KindHygiene || p.Journal.HygieneAt != t0) {
 				t.Fatalf("a wizard heal repairs the shared first-run state first: %+v", p.Actions)
 			}
+			if c.state == StateWizard && p.Actions[0].Anchor != -1 {
+				t.Fatalf("hygiene action has no log anchor: %+v", p.Actions[0])
+			}
 		})
 	}
 }
@@ -420,7 +424,7 @@ func TestWatchdogCopilotNeedsHuman(t *testing.T) {
 		a := ag("reviewer", "copilot", "claude-fable-5", "")
 		mut(&a)
 		p := Watchdog(baseInput(t0, a))
-		if len(p.Actions) != 1 || p.Actions[0].Kind != KindHuman || p.Healed != 0 {
+		if len(p.Actions) != 1 || p.Actions[0].Kind != KindHuman || p.Healed != 0 || p.Actions[0].Anchor != -1 {
 			t.Fatalf("%+v", p.Actions)
 		}
 		if p.Lines[len(p.Lines)-1] != "watchdog: needs a human login: reviewer" {
@@ -628,6 +632,9 @@ func TestWatchdogHygieneHourly(t *testing.T) {
 	if p := Watchdog(in); len(p.Actions) != 1 || p.Actions[0].Kind != KindHygiene || p.Journal.HygieneAt != t0 {
 		t.Fatalf("%+v", p.Actions)
 	}
+	if p := Watchdog(in); p.Actions[0].Anchor != -1 {
+		t.Fatalf("hygiene action has no log anchor: %+v", p.Actions[0])
+	}
 }
 
 func TestWatchdogSkipsPaused(t *testing.T) {
@@ -811,4 +818,62 @@ func journalUTC(j Journal) Journal {
 		out.Resets[k] = v.UTC()
 	}
 	return out
+}
+
+// The snapshot-age gate is strict: exactly MaxSnapshotAge is still fresh.
+func TestWatchdogSnapshotAgeBoundary(t *testing.T) {
+	a := ag("architect", "pi", "kiro-api-key/claude-opus-5:high", readyPane)
+	a.Busy = "working"
+	for _, c := range []struct {
+		age  time.Duration
+		skip bool
+	}{{900 * time.Second, false}, {901 * time.Second, true}} {
+		in := baseInput(t0, a)
+		in.Snapshot = t0.Add(-c.age)
+		in.LivePane["architect"] = readyPane
+		p := Watchdog(in)
+		if p.StallChecked == c.skip {
+			t.Fatalf("age %v: StallChecked=%v", c.age, p.StallChecked)
+		}
+		if got := contains(p.Lines, fmt.Sprintf("status snapshot is %ds old — stall detection skipped this pass", int(c.age.Seconds()))); got != c.skip {
+			t.Fatalf("age %v: lines %v", c.age, p.Lines)
+		}
+	}
+}
+
+// A mismatch repair is a heal and spends one mutation of the budget.
+func TestWatchdogMismatchRepairBudget(t *testing.T) {
+	var agents []Agent
+	for _, n := range []string{"scanner", "quality", "guide", "outreach"} {
+		agents = append(agents, ag(n, "codex", "claude-opus-5", readyPane))
+	}
+	p := Watchdog(baseInput(t0, agents...))
+	repairs := 0
+	for _, a := range p.Actions {
+		if a.Kind == KindRepair {
+			repairs++
+		}
+	}
+	if repairs != 3 || p.Healed != 3 {
+		t.Fatalf("repairs=%d healed=%d: %v", repairs, p.Healed, p.Lines)
+	}
+	if p1 := Watchdog(baseInput(t0, agents[0])); p1.Healed != 1 {
+		t.Fatalf("healed=%d", p1.Healed)
+	}
+}
+
+// Backoff is strict: once exactly `wait` has elapsed the agent is healed.
+func TestWatchdogBackoffExactBoundary(t *testing.T) {
+	a := ag("guide", "pi", "kiro-api-key/claude-sonnet-5:medium", "")
+	for _, c := range []struct {
+		since time.Duration
+		heal  bool
+	}{{5*time.Minute - time.Second, false}, {5 * time.Minute, true}} {
+		in := baseInput(t0, a)
+		in.Journal.Heals = map[string]Heal{"guide": {Count: 1, Last: t0.Add(-c.since)}}
+		p := Watchdog(in)
+		if (p.Healed == 1) != c.heal {
+			t.Fatalf("since %v: healed=%d lines=%v", c.since, p.Healed, p.Lines)
+		}
+	}
 }
