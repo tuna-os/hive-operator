@@ -1,0 +1,1 @@
+The HiveSpoke controller no longer wipes every other spoke's hive_agent_idle_seconds series when one spoke reconciles; hive_agent_idle_seconds and hive_agent_paused are now cleared per spoke.
