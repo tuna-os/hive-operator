@@ -220,3 +220,59 @@ func TestGoldenNudge20261001T1543(t *testing.T) {
 	}
 	diffLines(t, []string{NudgeFooter(all)}, bashLog(t, "testdata/hive-nudge-20261001T1543.log"))
 }
+
+// Exact boundaries: idle == threshold is NOT overdue (strict >), and the
+// floor applies from exactly where cadence×grace meets it.
+func TestNudgeThresholdBoundaries(t *testing.T) {
+	run := func(cadence int, idle int64) NudgePlan {
+		return Nudge(NudgeInput{Namespace: "hive", Cadences: []Cadence{{"a", cadence}}, Agents: []NudgeAgent{{Name: "a"}},
+			Idle: map[string]int64{"a": idle}, Policy: DefaultNudgePolicy()})
+	}
+	// cadence×grace == floor (900×2 == 1800).
+	if p := run(900, 1800); len(p.Candidates) != 0 {
+		t.Fatalf("idle == threshold must not nudge: %+v", p)
+	}
+	if p := run(900, 1801); len(p.Candidates) != 1 || p.Candidates[0].ThreshS != 1800 {
+		t.Fatalf("%+v", p)
+	}
+	// Just below the floor the floor wins; just above it the product wins.
+	if p := run(899, 1801); len(p.Candidates) != 1 || p.Candidates[0].ThreshS != 1800 {
+		t.Fatalf("%+v", p)
+	}
+	if p := run(901, 1801); len(p.Candidates) != 0 {
+		t.Fatalf("threshold 1802 must not be floored down: %+v", p)
+	}
+	if p := run(901, 1803); len(p.Candidates) != 1 || p.Candidates[0].ThreshS != 1802 {
+		t.Fatalf("%+v", p)
+	}
+	// Equality above the floor.
+	if p := run(1800, 3600); len(p.Candidates) != 0 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestShadowKicksCap(t *testing.T) {
+	p := NudgePlan{Candidates: make([]Overdue, 6)}
+	if got := len(ShadowKicks(p, 0)); got != 4 {
+		t.Fatalf("default cap: %d", got)
+	}
+	if got := len(ShadowKicks(p, -1)); got != 4 {
+		t.Fatalf("negative cap: %d", got)
+	}
+	if got := len(ShadowKicks(p, 1)); got != 1 {
+		t.Fatalf("cap 1: %d", got)
+	}
+	if got := len(ShadowKicks(p, 6)); got != 6 {
+		t.Fatalf("cap 6: %d", got)
+	}
+}
+
+func TestNudgeLinesFailedDetailTruncatedAt100(t *testing.T) {
+	p := NudgePlan{Candidates: []Overdue{{Line: "L"}}}
+	for _, c := range []struct{ n, want int }{{100, 100}, {101, 100}, {99, 99}} {
+		out := NudgeLines(p, []KickResult{{Outcome: KickFailed, Detail: strings.Repeat("x", c.n)}}, 30)
+		if got := len(out[0]) - len("L — KICK FAILED: "); got != c.want {
+			t.Fatalf("detail %d: kept %d, want %d", c.n, got, c.want)
+		}
+	}
+}
